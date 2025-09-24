@@ -1,0 +1,165 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'AWS Lambda Time Service with API Gateway'
+
+Parameters:
+  FunctionName:
+    Type: String
+    Default: 'getTimeInIndia'
+    Description: 'Name of the Lambda function'
+  
+  Runtime:
+    Type: String
+    Default: 'python3.9'
+    AllowedValues:
+      - python3.8
+      - python3.9
+      - python3.10
+      - python3.11
+    Description: 'Python runtime version'
+
+Resources:
+  # IAM Role for Lambda
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${FunctionName}-execution-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: LambdaLogging
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: '*'
+
+  # Lambda Function
+  TimeFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref FunctionName
+      Runtime: !Ref Runtime
+      Handler: lambda_function.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Code:
+        ZipFile: |
+          import json
+          from datetime import datetime
+          from pytz import timezone
+          
+          def lambda_handler(event, context):
+              indian_timezone = timezone('Asia/Kolkata')
+              current_time_in_india = datetime.now(indian_timezone)
+              formatted_time = current_time_in_india.strftime("%I:%M:%S %p")
+              formatted_date = current_time_in_india.strftime("%A, %d %B %Y")
+              
+              response_body = {
+                  "message": "Successfully retrieved the time!",
+                  "date": formatted_date,
+                  "time_in_india": formatted_time,
+                  "timestamp": current_time_in_india.isoformat(),
+                  "timezone": "Asia/Kolkata"
+              }
+              
+              return {
+                  'statusCode': 200,
+                  'headers': {
+                      'Content-Type': 'application/json',
+                      'Access-Control-Allow-Origin': '*',
+                      'Access-Control-Allow-Headers': 'Content-Type',
+                      'Access-Control-Allow-Methods': 'GET, OPTIONS'
+                  },
+                  'body': json.dumps(response_body, indent=2)
+              }
+      Timeout: 30
+      MemorySize: 128
+      Environment:
+        Variables:
+          TZ: Asia/Kolkata
+
+  # API Gateway
+  TimeAPI:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${FunctionName}-api'
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins:
+          - '*'
+        AllowMethods:
+          - GET
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+        MaxAge: 300
+
+  # API Gateway Stage
+  ApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref TimeAPI
+      StageName: $default
+      AutoDeploy: true
+
+  # API Gateway Integration
+  ApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref TimeAPI
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${TimeFunction.Arn}/invocations'
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 30000
+
+  # API Gateway Route
+  ApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref TimeAPI
+      RouteKey: 'GET /getTime'
+      Target: !Sub 'integrations/${ApiIntegration}'
+
+  # Lambda Permission for API Gateway
+  LambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref TimeFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${TimeAPI}/*/*'
+
+Outputs:
+  FunctionName:
+    Description: 'Name of the Lambda function'
+    Value: !Ref TimeFunction
+    Export:
+      Name: !Sub '${AWS::StackName}-FunctionName'
+
+  FunctionArn:
+    Description: 'ARN of the Lambda function'
+    Value: !GetAtt TimeFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-FunctionArn'
+
+  ApiUrl:
+    Description: 'URL of the API Gateway'
+    Value: !Sub 'https://${TimeAPI}.execute-api.${AWS::Region}.amazonaws.com/'
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiUrl'
+
+  GetTimeUrl:
+    Description: 'Full URL to get time'
+    Value: !Sub 'https://${TimeAPI}.execute-api.${AWS::Region}.amazonaws.com/getTime'
+    Export:
+      Name: !Sub '${AWS::StackName}-GetTimeUrl'
